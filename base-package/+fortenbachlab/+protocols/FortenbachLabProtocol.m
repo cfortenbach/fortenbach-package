@@ -20,6 +20,13 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
 
     properties (Hidden, Transient)
         ledCalibration  % fortenbachlab.util.LEDCalibration instance (shared)
+        % Read-only MultiClamp Commander connections, one per amplifier
+        % (containers.Map: device name -> fortenbachlab.util.MultiClampCommander,
+        % or the reason it could not connect), and the settings read when each
+        % queued epoch was prepared, oldest first, for the check made when the
+        % epoch completes.
+        mccReaders
+        mccQueue = {}
     end
 
     methods
@@ -39,6 +46,11 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
 
             % (Amplifier telegraph parameters are saved per-epoch in
             % prepareEpoch via readMultiClampParameters.)
+
+            % Commander settings the telegraph does not carry (Rs compensation
+            % %, Cp fast/slow, pipette offset, ...) are read per epoch through
+            % a read-only Commander connection; open it once here.
+            obj.openMultiClampCommanders();
         end
         
         function prepareEpoch(obj, epoch)
@@ -52,6 +64,7 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
             %
             % Raw SI values are saved alongside converted values in
             % standard electrophysiology units (pF, MOhm, Hz).
+            snaps = struct('prefix', {}, 's', {});
             try
                 amps = obj.rig.getDeviceNames('Amp');
                 for k = 1:numel(amps)
@@ -87,9 +100,16 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
                         epoch.addParameter([prefix '_lpfCutoff_Hz'], params.lpfCutoff);
                     catch
                     end
+
+                    % Settings read from Commander itself (not telegraphed):
+                    % Rs compensation enable/correction/prediction/bandwidth,
+                    % whole-cell enable, Cp fast/slow, pipette offset, holding,
+                    % leak subtraction. Never stops the epoch.
+                    snaps(end+1) = obj.addCommanderParameters(epoch, prefix); %#ok<AGROW>
                 end
             catch
             end
+            obj.mccQueue{end+1} = snaps;
 
             % Save calibration and objective metadata.
             try
@@ -364,6 +384,128 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
 
         function completeEpoch(obj, epoch)
             completeEpoch@symphonyui.core.Protocol(obj, epoch);
+            % Read Commander again now the epoch is recorded: epochs are
+            % prepared ahead of acquisition, so this brackets the recording.
+            obj.checkCommanderAfterEpoch(epoch);
+        end
+
+        % ------------------------------------------------------------------
+        %  MultiClamp Commander settings (read-only)
+        % ------------------------------------------------------------------
+
+        function openMultiClampCommanders(obj)
+            % OPENMULTICLAMPCOMMANDERS  Open, once, a read-only Commander
+            % connection per amplifier. A failure is kept as text, recorded
+            % with every epoch as <Amp>_mccStatus, and retried next run.
+            obj.mccQueue = {};
+            if isempty(obj.mccReaders) || ~isa(obj.mccReaders, 'containers.Map')
+                obj.mccReaders = containers.Map('KeyType', 'char', 'ValueType', 'any');
+            end
+            try
+                amps = obj.rig.getDeviceNames('Amp');
+            catch
+                return;
+            end
+            for k = 1:numel(amps)
+                name = amps{k};
+                if isKey(obj.mccReaders, name) && isobject(obj.mccReaders(name))
+                    continue;
+                end
+                try
+                    obj.mccReaders(name) = fortenbachlab.util.MultiClampCommander( ...
+                        obj.amplifierChannel(name));
+                catch ex
+                    why = ['not connected: ' fortenbachlab.util.MultiClampCommander.clip( ...
+                        obj.netMessage(ex))];
+                    obj.mccReaders(name) = why;
+                    warning('fortenbachlab:mcc', ...
+                        'Commander settings for %s will not be recorded this run (%s)', name, why);
+                end
+            end
+        end
+
+        function snap = addCommanderParameters(obj, epoch, prefix)
+            % ADDCOMMANDERPARAMETERS  Read Commander for one amplifier and add
+            % its settings as <prefix>_* epoch parameters. Returns the read
+            % (for the check at completeEpoch); never throws.
+            snap = struct('prefix', prefix, 's', []);
+            try
+                if isempty(obj.mccReaders) || ~isKey(obj.mccReaders, prefix)
+                    return;
+                end
+                rd = obj.mccReaders(prefix);
+                if ischar(rd)
+                    epoch.addParameter([prefix '_mccStatus'], rd);
+                    return;
+                end
+                t0 = tic;
+                s = rd.read();
+                readMs = toc(t0) * 1e3;
+                p = rd.epochParameters(s, prefix);
+                for i = 1:size(p, 1)
+                    epoch.addParameter(p{i, 1}, p{i, 2});
+                end
+                epoch.addParameter([prefix '_mccRead_ms'], readMs);
+                snap.s = s;
+            catch ex
+                try
+                    epoch.addParameter([prefix '_mccStatus'], ['read failed: ' ...
+                        fortenbachlab.util.MultiClampCommander.clip(obj.netMessage(ex))]);
+                catch
+                end
+            end
+        end
+
+        function checkCommanderAfterEpoch(obj, epoch)
+            % CHECKCOMMANDERAFTEREPOCH  Re-read Commander when an epoch
+            % completes and record whether anything watched changed since it
+            % was prepared: <prefix>_mccChanged (true/false) and, if so,
+            % <prefix>_mccChange ('rsCompCorrection 60 -> 70; ...').
+            try
+                if isempty(obj.mccQueue)
+                    return;
+                end
+                snaps = obj.mccQueue{1};
+                obj.mccQueue(1) = [];
+                for i = 1:numel(snaps)
+                    prefix = snaps(i).prefix;
+                    if isempty(snaps(i).s) || ~isKey(obj.mccReaders, prefix) ...
+                            || ischar(obj.mccReaders(prefix))
+                        continue;
+                    end
+                    s1 = obj.mccReaders(prefix).read();
+                    txt = fortenbachlab.util.MultiClampCommander.compare(snaps(i).s, s1);
+                    epoch.addParameter([prefix '_mccChanged'], ~isempty(txt));
+                    if ~isempty(txt)
+                        epoch.addParameter([prefix '_mccChange'], ...
+                            fortenbachlab.util.MultiClampCommander.clip(txt));
+                    end
+                end
+            catch
+            end
+        end
+
+        function ch = amplifierChannel(obj, name)
+            % The MultiClamp channel a Symphony amplifier device is bound to
+            % (the rig files create them as MultiClampDevice('Amp1', 1)).
+            ch = 1;
+            try
+                device = obj.rig.getDevice(name);
+                ch = double(device.cobj.Channel);
+            catch
+                tok = regexp(name, '(\d+)$', 'tokens', 'once');
+                if ~isempty(tok), ch = str2double(tok{1}); end
+            end
+        end
+
+        function msg = netMessage(~, ex)
+            msg = ex.message;
+            try
+                if isa(ex, 'NET.NetException')
+                    msg = char(ex.ExceptionObject.GetBaseException().Message);
+                end
+            catch
+            end
         end
 
         % ------------------------------------------------------------------

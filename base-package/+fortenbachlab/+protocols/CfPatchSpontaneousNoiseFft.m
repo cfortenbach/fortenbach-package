@@ -8,6 +8,10 @@ classdef CfPatchSpontaneousNoiseFft < fortenbachlab.protocols.FortenbachLabProto
 % Welch PSD with fallback, log-safe, matched stim/acq Fs, throttled epochs,
 % robust UI (try/catch).
 
+    % Cell health lead-in: each epoch starts with 5 ms baseline + 20 ms
+    % test pulse + 250 ms recovery, then recordTime of clean recording.
+    % The lead-in is dropped before PSD analysis.
+
     % -------- USER PARAMS --------
     properties
         amp                             % Input amplifier
@@ -71,6 +75,9 @@ classdef CfPatchSpontaneousNoiseFft < fortenbachlab.protocols.FortenbachLabProto
 
     methods
 
+        function tf = usesCellHealthLeadIn(~)
+            tf = true;
+        end
         function didSetRig(obj)
             didSetRig@fortenbachlab.protocols.FortenbachLabProtocol(obj);
             [obj.amp, obj.ampType] = obj.createDeviceNamesProperty('Amp');
@@ -167,7 +174,7 @@ classdef CfPatchSpontaneousNoiseFft < fortenbachlab.protocols.FortenbachLabProto
             % Build a DC stimulus with test pulse at the start.
             bg = device.background.quantity;
             units = device.background.displayUnits;
-            totalPts = round(obj.recordTime / 1e3 * obj.sampleRate);
+            totalPts = round((obj.leadInMs() + obj.recordTime) / 1e3 * obj.sampleRate);
             data = ones(1, totalPts) * bg;
             data = obj.embedTestPulse(data, obj.amp);
             epoch.addStimulus(device, obj.createStimulusFromArray(data, units));
@@ -369,11 +376,14 @@ classdef CfPatchSpontaneousNoiseFft < fortenbachlab.protocols.FortenbachLabProto
                 sr = r.sampleRate;
                 if isa(sr, 'symphonyui.core.Measurement'), fs = sr.quantityInBaseUnits; else, fs = double(sr); end
             catch
-                N = numel(y); T = max(1, round(obj.recordTime / 1000)); fs = N / T;
+                N = numel(y); T = max(1e-3, (obj.leadInMs() + obj.recordTime) / 1000); fs = N / T;
             end
             useFs = obj.fsHz;
             if isempty(useFs) || ~isfinite(useFs) || useFs <= 0, useFs = fs; end
             if ~isempty(useFs) && isfinite(useFs) && useFs > 0
+                % Drop the cell health lead-in so it never enters the PSD.
+                leadPts = round((obj.leadInMs() / 1000) * useFs);
+                if leadPts > 0 && numel(y) > leadPts, y = y(leadPts+1:end); end
                 want = round((obj.recordTime / 1000) * useFs);
                 if numel(y) > want, y = y(1:want); end
             end

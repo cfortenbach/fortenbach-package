@@ -2,6 +2,12 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
 
     properties (Constant, Hidden)
         MIN_PRETIME_CELL_HEALTH = 50  % Minimum preTime (ms) required for cell health metrics
+        % Cell health lead-in, prepended before preTime in protocols that
+        % opt in (usesCellHealthLeadIn): 5 ms baseline + 20 ms test pulse +
+        % 250 ms recovery so the cell returns to baseline before preTime.
+        CELL_HEALTH_LEADIN_BASELINE_MS = 5
+        CELL_HEALTH_LEADIN_PULSE_MS = 20
+        CELL_HEALTH_LEADIN_RECOVERY_MS = 250
     end
 
     properties (Hidden, SetAccess = private)
@@ -55,6 +61,13 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
         
         function prepareEpoch(obj, epoch)
             prepareEpoch@symphonyui.core.Protocol(obj, epoch);
+
+            % Record the cell health lead-in so offline analysis can find
+            % stimulus onset (= cellHealthLeadIn_ms + preTime).
+            if obj.usesCellHealthLeadIn()
+                epoch.addParameter('cellHealthLeadIn_ms', obj.leadInMs());
+                epoch.addParameter('stimOnset_ms', obj.stimOnsetMs());
+            end
 
             % Save amplifier telegraph parameters as explicit epoch
             % parameters. Note: Symphony's MultiClampDevice also merges
@@ -664,13 +677,91 @@ classdef (Abstract) FortenbachLabProtocol < symphonyui.core.Protocol
             end
         end
 
+        function tf = usesCellHealthLeadIn(~)
+            % USESCELLHEALTHLEADIN  Override to return true in protocols
+            % that put the cell health test pulse in a dedicated lead-in
+            % segment before preTime (see leadInMs / stimOnsetMs).
+            tf = false;
+        end
+
+        function ms = cellHealthLeadInDurationMs(obj)
+            % Total lead-in length: baseline + test pulse + recovery.
+            ms = obj.CELL_HEALTH_LEADIN_BASELINE_MS + obj.CELL_HEALTH_LEADIN_PULSE_MS ...
+                + obj.CELL_HEALTH_LEADIN_RECOVERY_MS;
+        end
+
+        function ms = leadInMs(obj)
+            % LEADINMS  Duration (ms) of the cell health lead-in that
+            % precedes preTime. 0 when the protocol does not use one.
+            if obj.usesCellHealthLeadIn()
+                ms = obj.cellHealthLeadInDurationMs();
+            else
+                ms = 0;
+            end
+        end
+
+        % ---- Lead-in as a separate first epoch (fixed-period protocols) ----
+
+        function tf = usesCellHealthLeadInEpoch(~)
+            % USESCELLHEALTHLEADINEPOCH  Override to return true in
+            % fixed-period protocols (e.g. *Hz) whose cycles cannot grow.
+            % The run then starts with one extra epoch containing only the
+            % lead-in (baseline + test pulse + recovery), and the periodic
+            % epochs follow it back-to-back without a test pulse.
+            tf = false;
+        end
+
+        function n = leadInEpochCount(obj)
+            n = double(obj.usesCellHealthLeadInEpoch());
+        end
+
+        function prepareCellHealthLeadInEpoch(obj, epoch, ampName, extraResponseAmpNames)
+            % Fill EPOCH with the lead-in only: amp held at background with
+            % the test pulse at 5-25 ms, then 250 ms of recovery.
+            if nargin < 4, extraResponseAmpNames = {}; end
+            device = obj.rig.getDevice(ampName);
+            bg = device.background.quantity;
+            units = device.background.displayUnits;
+            pts = round(obj.cellHealthLeadInDurationMs() / 1e3 * obj.sampleRate);
+            data = ones(1, pts) * bg;
+            data = obj.embedTestPulse(data, ampName);
+            epoch.addStimulus(device, obj.createStimulusFromArray(data, units));
+            epoch.addResponse(device);
+            for i = 1:numel(extraResponseAmpNames)
+                epoch.addResponse(obj.rig.getDevice(extraResponseAmpNames{i}));
+            end
+            epoch.addParameter('isCellHealthLeadIn', true);
+            epoch.addParameter('cellHealthLeadIn_ms', obj.cellHealthLeadInDurationMs());
+        end
+
+        function tf = isLeadInEpoch(~, epoch)
+            tf = false;
+            try
+                p = epoch.parameters;
+                tf = p.isKey('isCellHealthLeadIn') && logical(p('isCellHealthLeadIn'));
+            catch
+            end
+        end
+
+        function ms = stimOnsetMs(obj)
+            % STIMONSETMS  Time (ms from epoch start) at which preTime ends,
+            % i.e. lead-in + preTime. Use this, not preTime, for all
+            % epoch timing in lead-in protocols.
+            ms = obj.leadInMs();
+            if isprop(obj, 'preTime')
+                ms = ms + obj.preTime;
+            end
+        end
+
         function tf = cellHealthEnabled(obj)
             % CELLHEALTHENABLED  Returns true if the protocol's pre-time is
             % long enough to embed a test pulse for cell health monitoring.
             % Protocols without a preTime property (e.g. spontaneous
             % recordings that embed the test pulse in the recording itself)
             % always return true.
-            if isprop(obj, 'preTime')
+            if obj.usesCellHealthLeadIn() || obj.usesCellHealthLeadInEpoch()
+                tf = true;  % pulse lives in the lead-in, not in preTime
+            elseif isprop(obj, 'preTime')
                 tf = obj.preTime >= obj.MIN_PRETIME_CELL_HEALTH;
             else
                 tf = true;

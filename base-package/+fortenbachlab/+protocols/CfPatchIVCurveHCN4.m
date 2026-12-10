@@ -56,6 +56,10 @@ classdef CfPatchIVCurveHCN4 < fortenbachlab.protocols.FortenbachLabProtocol
 
     methods
 
+        function tf = usesCellHealthLeadIn(~)
+            % Cell health test pulse + 250 ms recovery precede preTime.
+            tf = true;
+        end
         function didSetRig(obj)
             didSetRig@fortenbachlab.protocols.FortenbachLabProtocol(obj);
 
@@ -202,7 +206,7 @@ classdef CfPatchIVCurveHCN4 < fortenbachlab.protocols.FortenbachLabProtocol
             units = device.background.displayUnits;
 
             timeToPts = @(t)(round(t / 1e3 * obj.sampleRate));
-            prePts      = timeToPts(obj.preTime);
+            prePts      = timeToPts(obj.stimOnsetMs());
             stimPts     = timeToPts(stimMs);
             tailStepPts = timeToPts(obj.tailStepTime);
             tailPts     = timeToPts(obj.tailTime);
@@ -238,7 +242,7 @@ classdef CfPatchIVCurveHCN4 < fortenbachlab.protocols.FortenbachLabProtocol
             [q, ~] = responseData.getData();   % base SI (A)
 
             timeToPts = @(t)(round(t / 1e3 * obj.sampleRate));
-            prePts  = timeToPts(obj.preTime);
+            prePts  = timeToPts(obj.stimOnsetMs());
             stimPts = timeToPts(stimMs);
             dPts    = timeToPts(obj.measureDelay);
             wPts    = max(1, timeToPts(obj.measureWindow));
@@ -384,7 +388,7 @@ classdef CfPatchIVCurveHCN4 < fortenbachlab.protocols.FortenbachLabProtocol
             for i = 1:n
                 stimTotal = stimTotal + obj.stimTimeFor(i);
             end
-            s = (n * (obj.preTime + obj.tailStepTime + obj.tailTime) + stimTotal) / 1e3 ...
+            s = (n * (obj.stimOnsetMs() + obj.tailStepTime + obj.tailTime) + stimTotal) / 1e3 ...
                 + n * obj.interpulseInterval;
         end
 

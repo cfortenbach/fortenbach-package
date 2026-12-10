@@ -35,6 +35,12 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
 
     methods
 
+        function tf = usesCellHealthLeadInEpoch(~)
+            % Run starts with one lead-in epoch (test pulse + 250 ms
+            % recovery); the periodic step epochs follow back-to-back.
+            tf = true;
+        end
+
         % ---- Timing --------------------------------------------------------
 
         function p = periodMs(obj)
@@ -152,13 +158,15 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
 
             if numel(obj.rig.getDeviceNames('Amp')) < 2
                 obj.showFigure('symphonyui.builtin.figures.ResponseFigure', obj.rig.getDevice(obj.amp));
-                obj.showFigure('symphonyui.builtin.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp));
+                obj.showFigure('symphonyui.builtin.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp), ...
+                    'groupBy', {'isCellHealthLeadIn'});
                 obj.showFigure('symphonyui.builtin.figures.ResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, ...
                     'baselineRegion', [0 obj.preTime], ...
                     'measurementRegion', [obj.preTime obj.preTime+obj.stimTime]);
             else
                 obj.showFigure('fortenbachlab.figures.DualResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
-                obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
+                obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2), ...
+                    'groupBy1', {'isCellHealthLeadIn'}, 'groupBy2', {'isCellHealthLeadIn'});
                 obj.showFigure('fortenbachlab.figures.DualResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, obj.rig.getDevice(obj.amp2), {@mean, @var}, ...
                     'baselineRegion1', [0 obj.preTime], ...
                     'measurementRegion1', [obj.preTime obj.preTime+obj.stimTime], ...
@@ -196,8 +204,9 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
             data = ones(1, prePts + stimPts + tailPts) * bg;
             data(prePts+1 : prePts+stimPts) = bg + obj.pulseAmplitude;
 
-            % Embed cell-health test pulse in pre-time (if enabled).
-            if obj.cellHealthEnabled()
+            % Embed cell-health test pulse in pre-time (if enabled and not
+            % already delivered by the separate lead-in epoch).
+            if obj.cellHealthEnabled() && ~obj.usesCellHealthLeadInEpoch()
                 data = obj.embedTestPulse(data, obj.amp);
             end
 
@@ -220,6 +229,16 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
         function prepareEpoch(obj, epoch)
             prepareEpoch@fortenbachlab.protocols.FortenbachLabProtocol(obj, epoch);
 
+            if obj.numEpochsPrepared <= obj.leadInEpochCount()
+                extra = {};
+                if numel(obj.rig.getDeviceNames('Amp')) >= 2
+                    extra = {obj.amp2};
+                end
+                obj.prepareCellHealthLeadInEpoch(epoch, obj.amp, extra);
+                return;
+            end
+            epoch.addParameter('isCellHealthLeadIn', false);
+
             epoch.addStimulus(obj.rig.getDevice(obj.amp), obj.createAmpStimulus());
             epoch.addResponse(obj.rig.getDevice(obj.amp));
             epoch.addParameter('stepFrequency_Hz', obj.stepFrequency);
@@ -235,7 +254,7 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
         function completeEpoch(obj, epoch)
             completeEpoch@fortenbachlab.protocols.FortenbachLabProtocol(obj, epoch);
 
-            if obj.cellHealthEnabled()
+            if obj.cellHealthEnabled() && (~obj.usesCellHealthLeadInEpoch() || obj.isLeadInEpoch(epoch))
                 try
                     testAmp = obj.testPulseAmplitude(obj.amp);
                     metrics = obj.computeCellHealthMetrics(epoch, obj.amp, testAmp, 5, 20);
@@ -254,11 +273,11 @@ classdef CfPatchStepHz < fortenbachlab.protocols.FortenbachLabProtocol
         end
 
         function tf = shouldContinuePreparingEpochs(obj)
-            tf = obj.numEpochsPrepared < obj.numberOfAverages;
+            tf = obj.numEpochsPrepared < obj.numberOfAverages + obj.leadInEpochCount();
         end
 
         function tf = shouldContinueRun(obj)
-            tf = obj.numEpochsCompleted < obj.numberOfAverages;
+            tf = obj.numEpochsCompleted < obj.numberOfAverages + obj.leadInEpochCount();
         end
 
         function a = get.amp2(obj)

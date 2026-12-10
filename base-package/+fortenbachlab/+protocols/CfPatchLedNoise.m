@@ -53,6 +53,10 @@ classdef CfPatchLedNoise < fortenbachlab.protocols.FortenbachLabProtocol
 
     methods
 
+        function tf = usesCellHealthLeadIn(~)
+            % Cell health test pulse + 250 ms recovery precede preTime.
+            tf = true;
+        end
         function n = get.pulsesInFamily(obj)
             n = obj.stdvMultiples * obj.repeatsPerStdv;
         end
@@ -164,8 +168,8 @@ classdef CfPatchLedNoise < fortenbachlab.protocols.FortenbachLabProtocol
                 obj.showFigure('symphonyui.builtin.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp), ...
                     'groupBy', {'stdv'});
                 obj.showFigure('symphonyui.builtin.figures.ResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, ...
-                    'baselineRegion', [0 obj.preTime], ...
-                    'measurementRegion', [obj.preTime obj.preTime+obj.stimTime]);
+                    'baselineRegion', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime]);
             else
                 obj.showFigure('fortenbachlab.figures.DualResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2), ...
@@ -184,7 +188,7 @@ classdef CfPatchLedNoise < fortenbachlab.protocols.FortenbachLabProtocol
 
             % Show temporal filter figure if available.
             obj.showFigure('fortenbachlab.figures.TemporalNoiseLEDFigure', obj.rig.getDevice(obj.amp), ...
-                'preTime', obj.preTime, ...
+                'preTime', obj.stimOnsetMs(), ...
                 'stimTime', obj.stimTime);
         end
 
@@ -195,7 +199,7 @@ classdef CfPatchLedNoise < fortenbachlab.protocols.FortenbachLabProtocol
 
             gen = edu.washington.riekelab.stimuli.GaussianNoiseGeneratorV2();
 
-            gen.preTime = obj.preTime;
+            gen.preTime = obj.stimOnsetMs();
             gen.stimTime = obj.stimTime;
             gen.tailTime = obj.tailTime;
             gen.stDev = stdv;
@@ -297,7 +301,7 @@ classdef CfPatchLedNoise < fortenbachlab.protocols.FortenbachLabProtocol
             units = device.background.displayUnits;
 
             timeToPts = @(t)(round(t / 1e3 * obj.sampleRate));
-            totalPts = timeToPts(obj.preTime + obj.stimTime + obj.tailTime);
+            totalPts = timeToPts(obj.stimOnsetMs() + obj.stimTime + obj.tailTime);
             data = ones(1, totalPts) * bg;
             data = obj.embedTestPulse(data, obj.amp);
             stim = obj.createStimulusFromArray(data, units);

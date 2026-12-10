@@ -56,6 +56,12 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
 
     methods
 
+        function tf = usesCellHealthLeadInEpoch(~)
+            % Run starts with one lead-in epoch (test pulse + 250 ms
+            % recovery); the periodic step epochs follow back-to-back.
+            tf = true;
+        end
+
         % ---- Timing --------------------------------------------------------
 
         function p = periodMs(obj)
@@ -306,9 +312,9 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
         function g = meanGroupBy(obj)
             % Group mean-response traces by light state too when randomizing.
             if obj.lightOn && obj.randomizeLight
-                g = {'pulseSignal', 'lightOn'};
+                g = {'pulseSignal', 'lightOn', 'isCellHealthLeadIn'};
             else
-                g = {'pulseSignal'};
+                g = {'pulseSignal', 'isCellHealthLeadIn'};
             end
         end
 
@@ -342,8 +348,9 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
             data = ones(1, prePts + stimPts + tailPts) * bg;
             data(prePts+1 : prePts+stimPts) = pulseSignal;
 
-            % Embed cell-health test pulse in pre-time (if enabled).
-            if obj.cellHealthEnabled()
+            % Embed cell-health test pulse in pre-time (if enabled and not
+            % already delivered by the separate lead-in epoch).
+            if obj.cellHealthEnabled() && ~obj.usesCellHealthLeadInEpoch()
                 data = obj.embedTestPulse(data, obj.amp);
             end
 
@@ -374,7 +381,18 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
         function prepareEpoch(obj, epoch)
             prepareEpoch@fortenbachlab.protocols.FortenbachLabProtocol(obj, epoch);
 
-            pulseNum = mod(obj.numEpochsPrepared - 1, obj.pulsesInFamily) + 1;
+            if obj.numEpochsPrepared <= obj.leadInEpochCount()
+                extra = {};
+                if numel(obj.rig.getDeviceNames('Amp')) >= 2
+                    extra = {obj.amp2};
+                end
+                obj.prepareCellHealthLeadInEpoch(epoch, obj.amp, extra);
+                return;
+            end
+            epoch.addParameter('isCellHealthLeadIn', false);
+            stepEpochNum = obj.numEpochsPrepared - obj.leadInEpochCount();  % 1-based step index
+
+            pulseNum = mod(stepEpochNum - 1, obj.pulsesInFamily) + 1;
             [stim, pulseSignal] = obj.createAmpStimulus(pulseNum);
 
             epoch.addParameter('pulseSignal', pulseSignal);
@@ -385,7 +403,7 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
             epoch.addResponse(obj.rig.getDevice(obj.amp));
 
             % Add continuous light stimulus if enabled (per-epoch when randomized).
-            if obj.epochLightOn(obj.numEpochsPrepared)
+            if obj.epochLightOn(stepEpochNum)
                 epoch.addStimulus(obj.rig.getDevice(obj.led), obj.createLedStimulus());
                 epoch.addParameter('lightOn', true);
                 epoch.addParameter('lightMean', obj.lightMean);
@@ -405,7 +423,7 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
         function completeEpoch(obj, epoch)
             completeEpoch@fortenbachlab.protocols.FortenbachLabProtocol(obj, epoch);
 
-            if obj.cellHealthEnabled()
+            if obj.cellHealthEnabled() && (~obj.usesCellHealthLeadInEpoch() || obj.isLeadInEpoch(epoch))
                 try
                     testAmp = obj.testPulseAmplitude(obj.amp);
                     metrics = obj.computeCellHealthMetrics(epoch, obj.amp, testAmp, 5, 20);
@@ -448,16 +466,19 @@ classdef CfPatchIvCurveHz < fortenbachlab.protocols.FortenbachLabProtocol
         end
 
         function tf = shouldContinuePreparingEpochs(obj)
-            tf = obj.numEpochsPrepared < obj.numberOfAverages * obj.pulsesInFamily;
+            tf = obj.numEpochsPrepared < obj.numberOfAverages * obj.pulsesInFamily + obj.leadInEpochCount();
         end
 
         function tf = shouldContinueRun(obj)
-            tf = obj.numEpochsCompleted < obj.numberOfAverages * obj.pulsesInFamily;
+            tf = obj.numEpochsCompleted < obj.numberOfAverages * obj.pulsesInFamily + obj.leadInEpochCount();
         end
 
         function updateIvFigure(obj, figureHandler, epoch)
             % Called after each epoch. Accumulates steady-state current
             % measurements for each voltage step and plots mean +/- SE.
+            if obj.isLeadInEpoch(epoch)
+                return;  % cell health lead-in epoch has no voltage step
+            end
             try
                 pulseSignal = epoch.parameters('pulseSignal');
                 responseData = epoch.getResponse(obj.rig.getDevice(obj.amp));

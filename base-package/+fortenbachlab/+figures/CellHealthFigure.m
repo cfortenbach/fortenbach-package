@@ -69,6 +69,13 @@ classdef CellHealthFigure < symphonyui.core.FigureHandler
                     return;
                 end
 
+                % Fixed-period (*Hz) protocols deliver the test pulse only in
+                % a separate lead-in epoch; skip their pulse-free step epochs.
+                p = epoch.parameters;
+                if p.isKey('isCellHealthLeadIn') && ~logical(p('isCellHealthLeadIn'))
+                    return;
+                end
+
                 response = epoch.getResponse(obj.device);
                 [quantities, ~] = response.getData();
                 try

@@ -24,7 +24,11 @@ classdef CfPatchStep < fortenbachlab.protocols.FortenbachLabProtocol
     end
     
     methods
-        
+
+        function tf = usesCellHealthLeadIn(~)
+            % Cell health test pulse + 250 ms recovery precede preTime.
+            tf = true;
+        end
         function didSetRig(obj)
             didSetRig@fortenbachlab.protocols.FortenbachLabProtocol(obj);
             
@@ -80,16 +84,16 @@ classdef CfPatchStep < fortenbachlab.protocols.FortenbachLabProtocol
                 obj.showFigure('symphonyui.builtin.figures.ResponseFigure', obj.rig.getDevice(obj.amp));
                 obj.showFigure('symphonyui.builtin.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp));
                 obj.showFigure('symphonyui.builtin.figures.ResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, ...
-                    'baselineRegion', [0 obj.preTime], ...
-                    'measurementRegion', [obj.preTime obj.preTime+obj.stimTime]);
+                    'baselineRegion', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime]);
             else
                 obj.showFigure('fortenbachlab.figures.DualResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, obj.rig.getDevice(obj.amp2), {@mean, @var}, ...
-                    'baselineRegion1', [0 obj.preTime], ...
-                    'measurementRegion1', [obj.preTime obj.preTime+obj.stimTime], ...
-                    'baselineRegion2', [0 obj.preTime], ...
-                    'measurementRegion2', [obj.preTime obj.preTime+obj.stimTime]);
+                    'baselineRegion1', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion1', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime], ...
+                    'baselineRegion2', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion2', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime]);
             end
 
             if obj.cellHealthEnabled()
@@ -105,7 +109,7 @@ classdef CfPatchStep < fortenbachlab.protocols.FortenbachLabProtocol
             units = device.background.displayUnits;
 
             timeToPts = @(t)(round(t / 1e3 * obj.sampleRate));
-            prePts  = timeToPts(obj.preTime);
+            prePts  = timeToPts(obj.stimOnsetMs());
             stimPts = timeToPts(obj.stimTime);
             tailPts = timeToPts(obj.tailTime);
 
@@ -123,7 +127,7 @@ classdef CfPatchStep < fortenbachlab.protocols.FortenbachLabProtocol
         function stim = createAmp2Stimulus(obj)
             gen = symphonyui.builtin.stimuli.PulseGenerator();
             
-            gen.preTime = obj.preTime;
+            gen.preTime = obj.stimOnsetMs();
             gen.stimTime = obj.stimTime;
             gen.tailTime = obj.tailTime;
             gen.amplitude = obj.amp2PulseAmplitude;

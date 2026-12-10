@@ -36,7 +36,11 @@ classdef CfPatchFlash < fortenbachlab.protocols.FortenbachLabProtocol
     end
     
     methods
-        
+
+        function tf = usesCellHealthLeadIn(~)
+            % Cell health test pulse + 250 ms recovery precede preTime.
+            tf = true;
+        end
         function didSetRig(obj)
             didSetRig@fortenbachlab.protocols.FortenbachLabProtocol(obj);
             
@@ -121,16 +125,16 @@ classdef CfPatchFlash < fortenbachlab.protocols.FortenbachLabProtocol
                 obj.showFigure('fortenbachlab.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp), ...
                     'ledDevice', obj.rig.getDevice(obj.led));
                 obj.showFigure('symphonyui.builtin.figures.ResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, ...
-                    'baselineRegion', [0 obj.preTime], ...
-                    'measurementRegion', [obj.preTime obj.preTime+obj.stimTime]);
+                    'baselineRegion', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime]);
             else
                 obj.showFigure('fortenbachlab.figures.DualResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, obj.rig.getDevice(obj.amp2), {@mean, @var}, ...
-                    'baselineRegion1', [0 obj.preTime], ...
-                    'measurementRegion1', [obj.preTime obj.preTime+obj.stimTime], ...
-                    'baselineRegion2', [0 obj.preTime], ...
-                    'measurementRegion2', [obj.preTime obj.preTime+obj.stimTime]);
+                    'baselineRegion1', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion1', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime], ...
+                    'baselineRegion2', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion2', [obj.stimOnsetMs() obj.stimOnsetMs()+obj.stimTime]);
             end
             
             % Set filter wheel to selected NDF with settle time.
@@ -158,7 +162,7 @@ classdef CfPatchFlash < fortenbachlab.protocols.FortenbachLabProtocol
 
             if obj.showOnsetFigure
                 obj.showFigure('fortenbachlab.figures.FlashOnsetFigure', obj.rig.getDevice(obj.amp), ...
-                    'preTime', obj.preTime, ...
+                    'preTime', obj.stimOnsetMs(), ...
                     'prePad', obj.onsetPrePad, ...
                     'postPad', obj.onsetPostPad, ...
                     'ledDevice', obj.rig.getDevice(obj.led));
@@ -173,7 +177,7 @@ classdef CfPatchFlash < fortenbachlab.protocols.FortenbachLabProtocol
         function stim = createLedStimulus(obj)
             gen = symphonyui.builtin.stimuli.PulseGenerator();
             
-            gen.preTime = obj.preTime;
+            gen.preTime = obj.stimOnsetMs();
             gen.stimTime = obj.stimTime;
             gen.tailTime = obj.tailTime;
             gen.amplitude = obj.lightAmplitude;
@@ -192,7 +196,7 @@ classdef CfPatchFlash < fortenbachlab.protocols.FortenbachLabProtocol
             units = device.background.displayUnits;
 
             timeToPts = @(t)(round(t / 1e3 * obj.sampleRate));
-            totalPts = timeToPts(obj.preTime + obj.stimTime + obj.tailTime);
+            totalPts = timeToPts(obj.stimOnsetMs() + obj.stimTime + obj.tailTime);
             data = ones(1, totalPts) * bg;
             data = obj.embedTestPulse(data, obj.amp);
             stim = obj.createStimulusFromArray(data, units);

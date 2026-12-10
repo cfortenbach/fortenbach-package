@@ -22,6 +22,7 @@ classdef IntensityResponseFigure < symphonyui.core.FigureHandler
     properties (SetAccess = private)
         device
         preTime     % ms
+        baselineStart = 0  % ms
         stimTime    % ms
     end
 
@@ -37,11 +38,13 @@ classdef IntensityResponseFigure < symphonyui.core.FigureHandler
         function obj = IntensityResponseFigure(device, varargin)
             ip = inputParser();
             ip.addParameter('preTime', 50, @isnumeric);
+            ip.addParameter('baselineStart', 0, @isnumeric);  % ms; skip lead-in/test pulse
             ip.addParameter('stimTime', 10, @isnumeric);
             ip.parse(varargin{:});
 
             obj.device = device;
             obj.preTime = ip.Results.preTime;
+            obj.baselineStart = ip.Results.baselineStart;
             obj.stimTime = ip.Results.stimTime;
             obj.dataPoints = {};
 
@@ -90,7 +93,8 @@ classdef IntensityResponseFigure < symphonyui.core.FigureHandler
                     return;
                 end
 
-                baseline = mean(quantities(1:baselineEnd));
+                baselineFirst = min(max(1, round(obj.baselineStart / 1e3 * sr) + 1), baselineEnd);
+                baseline = mean(quantities(baselineFirst:baselineEnd));
                 stimRegion = quantities(stimStart:stimEnd);
 
                 % Use the peak deflection (max absolute deviation from

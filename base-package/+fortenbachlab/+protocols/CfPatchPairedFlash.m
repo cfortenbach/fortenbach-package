@@ -58,6 +58,10 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
 
     methods
 
+        function tf = usesCellHealthLeadIn(~)
+            % Cell health test pulse + 250 ms recovery precede preTime.
+            tf = true;
+        end
         function didSetRig(obj)
             didSetRig@fortenbachlab.protocols.FortenbachLabProtocol(obj);
 
@@ -164,16 +168,16 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
                 obj.showFigure('fortenbachlab.figures.MeanResponseFigure', obj.rig.getDevice(obj.amp), ...
                     'ledDevice', obj.rig.getDevice(obj.led));
                 obj.showFigure('symphonyui.builtin.figures.ResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, ...
-                    'baselineRegion', [0 obj.preTime], ...
-                    'measurementRegion', [obj.preTime obj.preTime + trainDur]);
+                    'baselineRegion', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion', [obj.stimOnsetMs() obj.stimOnsetMs() + trainDur]);
             else
                 obj.showFigure('fortenbachlab.figures.DualResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualMeanResponseFigure', obj.rig.getDevice(obj.amp), obj.rig.getDevice(obj.amp2));
                 obj.showFigure('fortenbachlab.figures.DualResponseStatisticsFigure', obj.rig.getDevice(obj.amp), {@mean, @var}, obj.rig.getDevice(obj.amp2), {@mean, @var}, ...
-                    'baselineRegion1', [0 obj.preTime], ...
-                    'measurementRegion1', [obj.preTime obj.preTime + trainDur], ...
-                    'baselineRegion2', [0 obj.preTime], ...
-                    'measurementRegion2', [obj.preTime obj.preTime + trainDur]);
+                    'baselineRegion1', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion1', [obj.stimOnsetMs() obj.stimOnsetMs() + trainDur], ...
+                    'baselineRegion2', [obj.leadInMs() obj.stimOnsetMs()], ...
+                    'measurementRegion2', [obj.stimOnsetMs() obj.stimOnsetMs() + trainDur]);
             end
 
             % Set filter wheel to selected NDF with settle time.
@@ -201,7 +205,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
 
             if obj.showOnsetFigure
                 obj.showFigure('fortenbachlab.figures.FlashOnsetFigure', obj.rig.getDevice(obj.amp), ...
-                    'preTime', obj.preTime, ...
+                    'preTime', obj.stimOnsetMs(), ...
                     'prePad', obj.onsetPrePad, ...
                     'postPad', obj.onsetPostPad, ...
                     'ledDevice', obj.rig.getDevice(obj.led));
@@ -238,7 +242,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
             sr = obj.sampleRate;
 
             [onsets, trainDur] = obj.computeFlashOnsets();
-            totalMs  = obj.preTime + trainDur + obj.tailTime;
+            totalMs  = obj.stimOnsetMs() + trainDur + obj.tailTime;
             totalPts = round(totalMs / 1e3 * sr);
 
             data = ones(1, totalPts) * obj.lightMean;
@@ -261,7 +265,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
             units = device.background.displayUnits;
 
             trainDur = obj.computeTrainDuration();
-            totalMs  = obj.preTime + trainDur + obj.tailTime;
+            totalMs  = obj.stimOnsetMs() + trainDur + obj.tailTime;
             totalPts = round(totalMs / 1e3 * obj.sampleRate);
 
             data = ones(1, totalPts) * bg;
@@ -594,7 +598,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
 
                 % --- Local baseline: up to 20 ms before this flash ---
                 if i == 1
-                    blMs = min(20, double(obj.preTime));
+                    blMs = min(20, double(obj.preTime));  % preTime is the clean pre-flash baseline length
                 else
                     blMs = min(20, gaps(i - 1));
                 end
@@ -649,7 +653,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
             gaps = obj.computeGaps();
 
             onsets = zeros(1, n);
-            t = obj.preTime;          % first flash starts at preTime
+            t = obj.stimOnsetMs();          % first flash starts at preTime
             for i = 1:n
                 onsets(i) = t;
                 t = t + obj.flashTime; % advance past this flash
@@ -657,7 +661,7 @@ classdef CfPatchPairedFlash < fortenbachlab.protocols.FortenbachLabProtocol
                     t = t + gaps(i);   % advance past the gap
                 end
             end
-            trainDur = t - obj.preTime;
+            trainDur = t - obj.stimOnsetMs();
         end
 
     end
